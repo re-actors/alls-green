@@ -24,6 +24,9 @@ ignore = [
 
   "PLR0913",  # too-many-arguments  # FIXME / noqa
   "PLR0917",  # too-many-positional-arguments  # FIXME / noqa
+
+  "RUF105",  # noqa-comments  # keep tool-agnostic `noqa` codes
+  "RUF106",  # rule-codes-in-suppression-comments  # same, for `ruff:ignore`
 ]
 preview = true  # Live dangerously
 select = [
