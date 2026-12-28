@@ -6,6 +6,7 @@ import os
 import pathlib
 import sys
 import typing as _t
+import urllib.parse
 
 import job_outcome
 
@@ -16,7 +17,8 @@ FILE_APPEND_MODE = 'a'
 
 class ActionJobInputType(_t.TypedDict):  # noqa: D101
     outputs: dict[str, str]
-    result: job_outcome.JobResult
+    # NOTE: Not always one of the documented values, see `job_outcome`.
+    result: object
 
 
 class ActionInputsType(_t.TypedDict):  # noqa: D101
@@ -109,7 +111,126 @@ _RESULT_SYMBOLS: dict[job_outcome.JobResult, str] = {
     'failure': '🔴',
     'skipped': '⬜',
     'cancelled': '⚫',
+    'abandoned': '⛓️‍💥',
+    'null': '🕳️',
+    'missing': '🕵️',
+    'unrecognized': '❓',
 }
+
+_PLATFORM_BREAKAGE_NOTE = 'possible platform breakage 🦄'
+_MISCONFIGURATION_NOTE = 'possible workflow misconfiguration 🔧'
+_ISSUE_TRACKER_URL = 'https://github.com/re-actors/alls-green/issues'
+
+
+class _ResultHint(_t.NamedTuple):
+    title: str
+    message: str
+    headline_note: str
+    asks_for_report: bool
+
+
+_RESULT_HINTS: dict[job_outcome.JobResult, _ResultHint] = {
+    'abandoned': _ResultHint(
+        title='GitHub Actions abandoned some jobs',
+        message=(
+            'GitHub Actions never ran these jobs, most likely because '
+            'no runner picked them up. Check https://www.githubstatus.com '
+            'and https://mrshu.github.io/github-statuses for incidents, '
+            'then re-run the failed jobs after a while.'
+        ),
+        headline_note=_PLATFORM_BREAKAGE_NOTE,
+        asks_for_report=False,
+    ),
+    'unrecognized': _ResultHint(
+        title='Some jobs have an unrecognized result',
+        message=(
+            'GitHub Actions reported a result that alls-green does not '
+            f'know about yet. Please report it at {_ISSUE_TRACKER_URL}.'
+        ),
+        headline_note=_PLATFORM_BREAKAGE_NOTE,
+        asks_for_report=True,
+    ),
+    'null': _ResultHint(
+        title='Some jobs have a null result',
+        message=(
+            'GitHub Actions reported a null result for these jobs. This '
+            'tends to happen in partially broken workflows; review the '
+            '`needs` and `if` conditions around them. If they look right, '
+            f'please report it at {_ISSUE_TRACKER_URL}.'
+        ),
+        headline_note=_MISCONFIGURATION_NOTE,
+        asks_for_report=True,
+    ),
+    'missing': _ResultHint(
+        title='Some jobs have no result',
+        message=(
+            'The `jobs` input has no `result` for these jobs. Make sure '
+            'it is set to `${{ toJSON(needs) }}`. If it is, please report '
+            f'it at {_ISSUE_TRACKER_URL}.'
+        ),
+        headline_note=_MISCONFIGURATION_NOTE,
+        asks_for_report=True,
+    ),
+}
+
+
+def _format_result(verdict: job_outcome.JobVerdict) -> str:
+    """Render a job result, showing undocumented raw values verbatim."""
+    if verdict.result == 'unrecognized':
+        return f'{json.dumps(verdict.raw_result)} (unrecognized)'
+    return verdict.result
+
+
+def _render_report_details(
+    *,
+    verdicts: _t.Iterable[job_outcome.JobVerdict],
+    raw_jobs: _t.Mapping[str, object],
+    environ: _t.Mapping[str, str],
+) -> list[str]:
+    """Collect the context worth posting in a bug report, as Markdown.
+
+    Only the ``needs`` entries of the affected jobs are included so that
+    other jobs' outputs don't end up in a public issue by accident.
+    """
+    unknown = 'unknown'
+    run_url = (
+        '{GITHUB_SERVER_URL}/{GITHUB_REPOSITORY}/actions/runs/'
+        '{GITHUB_RUN_ID}/attempts/{GITHUB_RUN_ATTEMPT}'.format_map(environ)
+        if {
+            'GITHUB_SERVER_URL',
+            'GITHUB_REPOSITORY',
+            'GITHUB_RUN_ID',
+            'GITHUB_RUN_ATTEMPT',
+        }
+        <= environ.keys()
+        else unknown
+    )
+    runner = ' '.join(
+        f'`{environ.get(name, unknown)}`'
+        for name in ('RUNNER_OS', 'RUNNER_ARCH', 'RUNNER_ENVIRONMENT')
+    )
+    affected_entries = {
+        verdict.name: raw_jobs.get(verdict.name) for verdict in verdicts
+    }
+    return [
+        f'- Action: `{environ.get("GITHUB_ACTION_PATH", unknown)}`',
+        f'- Workflow run: {run_url}',
+        f'- Runner: {runner}',
+        '',
+        '```json',
+        json.dumps(affected_entries, indent=2),
+        '```',
+    ]
+
+
+def _escape_workflow_command_data(data: str) -> str:
+    """Escape a workflow command message the way the runner expects.
+
+    Refs:
+    * https://github.com/actions/toolkit/blob/main/packages/core/src/command.ts
+    """
+    return data.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+
 
 _ANSI_GREEN = '\x1b[32m'
 _ANSI_RED = '\x1b[31m'
@@ -141,8 +262,13 @@ def log_decision_details(
     verdicts: list[job_outcome.JobVerdict],
     summary_file: _t.TextIO,
     console_file: _t.TextIO,
+    annotations_file: _t.TextIO,
+    raw_jobs: _t.Mapping[str, object],
+    environ: _t.Mapping[str, str],
 ) -> None:
     """Record the decisions made into console output."""
+    hinted_verdicts = _group_hinted_verdicts(verdicts)
+
     allowed_to_fail_jobs_succeeded = all(
         verdict.result == 'success'
         for verdict in verdicts
@@ -165,9 +291,12 @@ def log_decision_details(
     markdown_summary_lines: list[str] = []
 
     markdown_summary_lines += {
-        '# ✓ All of the required dependency jobs succeeded 🎉🎉🎉'
-        if job_matrix_succeeded
-        else '# ❌ Some of the required to succeed jobs failed 😢😢😢',
+        (
+            '# ✓ All of the required dependency jobs succeeded 🎉🎉🎉'
+            if job_matrix_succeeded
+            else '# ❌ Some of the required to succeed jobs failed 😢😢😢'
+        )
+        + _render_headline_notes(hinted_verdicts),
     }
     markdown_summary_lines += {''}
 
@@ -204,7 +333,8 @@ def log_decision_details(
         plain_verdict_line = (
             f'{"✓" if verdict.acceptable else "❌"} '
             f'{verdict.name} → {_RESULT_SYMBOLS[verdict.result]} '
-            f'{verdict.result} [{_STATUS_LABELS[verdict.requirement]}]'
+            f'{_format_result(verdict)} '
+            f'[{_STATUS_LABELS[verdict.requirement]}]'
         )
         plain_job_lines += {plain_verdict_line}
         console_job_lines += {
@@ -216,6 +346,151 @@ def log_decision_details(
 
     write_lines_to_streams(plain_job_lines, (summary_file,))
     write_lines_to_streams(console_job_lines, (console_file,))
+
+    _write_result_hints(
+        hinted_verdicts=hinted_verdicts,
+        summary_file=summary_file,
+        annotations_file=annotations_file,
+    )
+    _write_report_details(
+        hinted_verdicts=hinted_verdicts,
+        raw_jobs=raw_jobs,
+        environ=environ,
+        summary_file=summary_file,
+    )
+
+
+def _group_hinted_verdicts(
+    verdicts: _t.Sequence[job_outcome.JobVerdict],
+) -> dict[job_outcome.JobResult, list[job_outcome.JobVerdict]]:
+    """Group the verdicts of jobs with unusual results by their result."""
+    return {
+        result: affected_verdicts
+        for result in _RESULT_HINTS
+        if (
+            affected_verdicts := [
+                verdict for verdict in verdicts if verdict.result == result
+            ]
+        )
+    }
+
+
+def _render_headline_notes(
+    hinted_verdicts: _t.Mapping[
+        job_outcome.JobResult,
+        list[job_outcome.JobVerdict],
+    ],
+) -> str:
+    """Point out the likely culprits of unusual results in the headline."""
+    notes: list[str] = []
+    for result in hinted_verdicts:
+        note = _RESULT_HINTS[result].headline_note
+        if note not in notes:
+            notes.append(note)
+    return ''.join(f' — {note}' for note in notes)
+
+
+def _write_result_hints(
+    *,
+    hinted_verdicts: _t.Mapping[
+        job_outcome.JobResult,
+        list[job_outcome.JobVerdict],
+    ],
+    summary_file: _t.TextIO,
+    annotations_file: _t.TextIO,
+) -> None:
+    """Explain unusual results in annotations and the job summary."""
+    for result, affected_verdicts in hinted_verdicts.items():
+        hint = _RESULT_HINTS[result]
+        affected_job_names = ', '.join(
+            f'`{verdict.name}`' for verdict in affected_verdicts
+        )
+        annotation_level = (
+            'warning'
+            if all(verdict.acceptable for verdict in affected_verdicts)
+            else 'error'
+        )
+        report_note = (
+            ' The job summary has the details to include.'
+            if hint.asks_for_report
+            else ''
+        )
+        annotation_message = _escape_workflow_command_data(
+            f'{hint.message}{report_note} Affected jobs: {affected_job_names}',
+        )
+        annotation_line = (
+            f'::{annotation_level} title={hint.title}::{annotation_message}'
+        )
+        write_lines_to_streams((annotation_line,), (annotations_file,))
+        write_lines_to_streams(
+            (
+                '',
+                '> [!WARNING]',
+                f'> **{hint.title}**',
+                '>',
+                f'> {hint.message}',
+                '>',
+                f'> Affected jobs: {affected_job_names}',
+            ),
+            (summary_file,),
+        )
+
+
+def _write_report_details(
+    *,
+    hinted_verdicts: _t.Mapping[
+        job_outcome.JobResult,
+        list[job_outcome.JobVerdict],
+    ],
+    raw_jobs: _t.Mapping[str, object],
+    environ: _t.Mapping[str, str],
+    summary_file: _t.TextIO,
+) -> None:
+    """Add context and a pre-filled issue link for reporting to us."""
+    reported_results = [
+        result
+        for result in hinted_verdicts
+        if _RESULT_HINTS[result].asks_for_report
+    ]
+    if not reported_results:
+        return
+
+    report_details = _render_report_details(
+        verdicts=(
+            verdict
+            for result in reported_results
+            for verdict in hinted_verdicts[result]
+        ),
+        raw_jobs=raw_jobs,
+        environ=environ,
+    )
+    issue_query = urllib.parse.urlencode(
+        {
+            'title': f'Unexpected job results: {", ".join(reported_results)}',
+            'body': '\n'.join(
+                (
+                    '<!-- Check that nothing private is left below. -->',
+                    '',
+                    *report_details,
+                ),
+            ),
+        },
+    )
+    issue_url = f'{_ISSUE_TRACKER_URL}/new?{issue_query}'
+    write_lines_to_streams(
+        (
+            '',
+            '<details>',
+            '<summary>🩺 Details for reporting this to alls-green</summary>',
+            '',
+            *report_details,
+            '',
+            f'[📝 Open a pre-filled issue]({issue_url})',
+            '',
+            '</details>',
+        ),
+        (summary_file,),
+    )
 
 
 def main(argv: list[str]) -> int:
@@ -249,7 +524,10 @@ def main(argv: list[str]) -> int:
             )
         return 1
 
-    job_results = {name: job['result'] for name, job in jobs.items()}
+    job_results = {
+        name: job.get('result', job_outcome.MISSING_RESULT)
+        for name, job in jobs.items()
+    }
     verdicts = job_outcome.evaluate_jobs(
         jobs=job_results,
         jobs_allowed_to_fail=jobs_allowed_to_fail,
@@ -268,6 +546,10 @@ def main(argv: list[str]) -> int:
             verdicts=verdicts,
             summary_file=_t.cast('_t.TextIO', summary_file),
             console_file=_t.cast('_t.TextIO', sys.stderr),
+            # NOTE: The runner picks up workflow commands from stdout.
+            annotations_file=_t.cast('_t.TextIO', sys.stdout),
+            raw_jobs=jobs,
+            environ=os.environ,
         )
 
     return int(not job_matrix_succeeded)

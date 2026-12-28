@@ -107,6 +107,38 @@ dependencies fail. In some contexts, `skipped` is interpreted as
 in security breach "dangerous") side-effects.
 
 
+## Job results
+
+This is how each result of a job in `needs` is treated, depending on
+which of the options lists that job:
+
+| Result         | Shown as | Not listed | `allowed-skips` | `allowed-failures` |
+|----------------|----------|------------|-----------------|--------------------|
+| `success`      | 🟢       | ✓          | ✓               | ✓                  |
+| `skipped`      | ⬜       | ❌         | ✓               | ✓                  |
+| `failure`      | 🔴       | ❌         | ❌              | ✓                  |
+| `cancelled`    | ⚫       | ❌         | ❌              | ✓                  |
+| `abandoned`    | ⛓️‍💥       | ❌         | ❌              | ✓                  |
+| `null`         | 🕳️       | ❌         | ❌              | ❌                 |
+| no `result`    | 🕵️       | ❌         | ❌              | ❌                 |
+| anything else  | ❓       | ❌         | ❌              | ❌                 |
+
+A job listed in both options accepts anything `allowed-failures` does.
+
+GitHub doesn't document the last four. `abandoned` shows up when a job
+never gets a runner ([#44]). `null` shows up in partially broken
+workflows ([#30]). The action points such jobs out with a hint in the
+job summary and an annotation, which is an error when it makes the
+check fail and a warning otherwise. The headline flags a possible
+platform breakage 🦄 for `abandoned` and unknown results, and a
+possible workflow misconfiguration 🔧 for `null` and missing ones.
+Except for `abandoned`, the job summary also carries the details to
+include when reporting the case to this project.
+
+[#30]: https://github.com/re-actors/alls-green/issues/30
+[#44]: https://github.com/re-actors/alls-green/issues/44
+
+
 ## Outputs
 
 
