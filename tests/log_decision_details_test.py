@@ -1,10 +1,16 @@
 """Unit tests for ``log_decision_details``'s status-display formatting."""
 
 import io
+import typing as _t
 
 import pytest
 
-from job_outcome import JobRequirement, JobVerdict
+from job_outcome import (
+    MISSING_RESULT,
+    JobRequirement,
+    JobResult,
+    JobVerdict,
+)
 from normalize_needed_jobs_status import log_decision_details
 
 
@@ -65,6 +71,7 @@ def _invoke(
                 JobVerdict(
                     name='job',
                     result='success',
+                    raw_result='success',
                     requirement=JobRequirement.REQUIRED,
                     acceptable=True,
                 ),
@@ -77,6 +84,7 @@ def _invoke(
                 JobVerdict(
                     name='job',
                     result='failure',
+                    raw_result='failure',
                     requirement=JobRequirement.REQUIRED,
                     acceptable=False,
                 ),
@@ -89,6 +97,7 @@ def _invoke(
                 JobVerdict(
                     name='job',
                     result='skipped',
+                    raw_result='skipped',
                     requirement=JobRequirement.REQUIRED,
                     acceptable=False,
                 ),
@@ -101,12 +110,65 @@ def _invoke(
                 JobVerdict(
                     name='job',
                     result='cancelled',
+                    raw_result='cancelled',
                     requirement=JobRequirement.REQUIRED,
                     acceptable=False,
                 ),
             ],
             '⚫',
             id='cancelled',
+        ),
+        pytest.param(
+            [
+                JobVerdict(
+                    name='job',
+                    result='abandoned',
+                    raw_result='abandoned',
+                    requirement=JobRequirement.REQUIRED,
+                    acceptable=False,
+                ),
+            ],
+            '⛓️‍💥',
+            id='abandoned',
+        ),
+        pytest.param(
+            [
+                JobVerdict(
+                    name='job',
+                    result='null',
+                    raw_result=None,
+                    requirement=JobRequirement.REQUIRED,
+                    acceptable=False,
+                ),
+            ],
+            '🕳️',
+            id='null',
+        ),
+        pytest.param(
+            [
+                JobVerdict(
+                    name='job',
+                    result='missing',
+                    raw_result=MISSING_RESULT,
+                    requirement=JobRequirement.REQUIRED,
+                    acceptable=False,
+                ),
+            ],
+            '🕵️',
+            id='missing',
+        ),
+        pytest.param(
+            [
+                JobVerdict(
+                    name='job',
+                    result='unrecognized',
+                    raw_result='queued',
+                    requirement=JobRequirement.REQUIRED,
+                    acceptable=False,
+                ),
+            ],
+            '❓',
+            id='unrecognized',
         ),
     ),
 )
@@ -133,6 +195,7 @@ def test_result_symbol_appears_in_summary(
                 JobVerdict(
                     name='job',
                     result='skipped',
+                    raw_result='skipped',
                     requirement=JobRequirement.REQUIRED,
                     acceptable=False,
                 ),
@@ -146,6 +209,7 @@ def test_result_symbol_appears_in_summary(
                 JobVerdict(
                     name='job',
                     result='skipped',
+                    raw_result='skipped',
                     requirement=JobRequirement.REQUIRED,
                     acceptable=True,
                 ),
@@ -159,6 +223,7 @@ def test_result_symbol_appears_in_summary(
                 JobVerdict(
                     name='job',
                     result='failure',
+                    raw_result='failure',
                     requirement=JobRequirement.REQUIRED,
                     acceptable=True,
                 ),
@@ -172,6 +237,7 @@ def test_result_symbol_appears_in_summary(
                 JobVerdict(
                     name='job',
                     result='failure',
+                    raw_result='failure',
                     requirement=JobRequirement.REQUIRED,
                     acceptable=False,
                 ),
@@ -207,6 +273,7 @@ _SAMPLE_UNACCEPTABLE_VERDICTS = [
     JobVerdict(
         name='job',
         result='failure',
+        raw_result='failure',
         requirement=JobRequirement.REQUIRED,
         acceptable=False,
     ),
@@ -258,3 +325,85 @@ def test_console_is_colorized_unless_no_color(
             '\x1b[31m❌ job → 🔴 failure [required to succeed]\x1b[0m'
             in console_text
         )
+
+
+def _make_verdict(
+    *,
+    name: str = 'job',
+    result: JobResult,
+    raw_result: object,
+    acceptable: bool = False,
+) -> JobVerdict:
+    return JobVerdict(
+        name=name,
+        result=result,
+        raw_result=raw_result,
+        requirement=JobRequirement.REQUIRED,
+        acceptable=acceptable,
+    )
+
+
+@pytest.mark.parametrize('result', _t.get_args(JobResult))
+def test_every_result_kind_is_rendered(
+    result: JobResult,
+    summary_file: io.StringIO,
+    console_file: io.StringIO,
+) -> None:
+    """Check that no result kind crashes the job status line."""
+    _invoke(
+        verdicts=[_make_verdict(result=result, raw_result=result)],
+        summary_file=summary_file,
+        console_file=console_file,
+    )
+    assert '❌ job → ' in summary_file.getvalue()
+
+
+@pytest.mark.parametrize(
+    ('result', 'raw_result', 'expected_line'),
+    (
+        pytest.param(
+            'abandoned',
+            'abandoned',
+            '❌ job → ⛓️‍💥 abandoned [required to succeed]',
+            id='abandoned',
+        ),
+        pytest.param(
+            'null',
+            None,
+            '❌ job → 🕳️ null [required to succeed]',
+            id='null',
+        ),
+        pytest.param(
+            'missing',
+            MISSING_RESULT,
+            '❌ job → 🕵️ missing [required to succeed]',
+            id='missing',
+        ),
+        pytest.param(
+            'unrecognized',
+            'queued',
+            '❌ job → ❓ "queued" (unrecognized) [required to succeed]',
+            id='unrecognized-string',
+        ),
+        pytest.param(
+            'unrecognized',
+            42,
+            '❌ job → ❓ 42 (unrecognized) [required to succeed]',
+            id='unrecognized-number',
+        ),
+    ),
+)
+def test_undocumented_result_is_labeled(
+    result: JobResult,
+    raw_result: object,
+    expected_line: str,
+    summary_file: io.StringIO,
+    console_file: io.StringIO,
+) -> None:
+    """Check undocumented results show up as GitHub sent them."""
+    _invoke(
+        verdicts=[_make_verdict(result=result, raw_result=raw_result)],
+        summary_file=summary_file,
+        console_file=console_file,
+    )
+    assert expected_line in summary_file.getvalue()

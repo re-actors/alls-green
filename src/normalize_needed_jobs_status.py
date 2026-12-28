@@ -16,7 +16,8 @@ FILE_APPEND_MODE = 'a'
 
 class ActionJobInputType(_t.TypedDict):  # noqa: D101
     outputs: dict[str, str]
-    result: job_outcome.JobResult
+    # NOTE: Not always one of the documented values, see `job_outcome`.
+    result: object
 
 
 class ActionInputsType(_t.TypedDict):  # noqa: D101
@@ -109,7 +110,19 @@ _RESULT_SYMBOLS: dict[job_outcome.JobResult, str] = {
     'failure': '🔴',
     'skipped': '⬜',
     'cancelled': '⚫',
+    'abandoned': '⛓️‍💥',
+    'null': '🕳️',
+    'missing': '🕵️',
+    'unrecognized': '❓',
 }
+
+
+def _format_result(verdict: job_outcome.JobVerdict) -> str:
+    """Render a job result, showing undocumented raw values verbatim."""
+    if verdict.result == 'unrecognized':
+        return f'{json.dumps(verdict.raw_result)} (unrecognized)'
+    return verdict.result
+
 
 _ANSI_GREEN = '\x1b[32m'
 _ANSI_RED = '\x1b[31m'
@@ -204,7 +217,8 @@ def log_decision_details(
         plain_verdict_line = (
             f'{"✓" if verdict.acceptable else "❌"} '
             f'{verdict.name} → {_RESULT_SYMBOLS[verdict.result]} '
-            f'{verdict.result} [{_STATUS_LABELS[verdict.requirement]}]'
+            f'{_format_result(verdict)} '
+            f'[{_STATUS_LABELS[verdict.requirement]}]'
         )
         plain_job_lines += {plain_verdict_line}
         console_job_lines += {
@@ -249,7 +263,10 @@ def main(argv: list[str]) -> int:
             )
         return 1
 
-    job_results = {name: job['result'] for name, job in jobs.items()}
+    job_results = {
+        name: job.get('result', job_outcome.MISSING_RESULT)
+        for name, job in jobs.items()
+    }
     verdicts = job_outcome.evaluate_jobs(
         jobs=job_results,
         jobs_allowed_to_fail=jobs_allowed_to_fail,
