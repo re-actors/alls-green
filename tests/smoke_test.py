@@ -259,6 +259,7 @@ def test_smoke(
         'expected_return_code',
         'expected_outputs',
         'expected_summary_entries',
+        'expected_annotation_prefix',
     ),
     (
         pytest.param(
@@ -297,10 +298,13 @@ def test_smoke(
             1,
             {'failure=true', 'result=failure', 'success=false'},
             {
-                'Some of the required to succeed jobs failed',
+                'jobs failed 😢😢😢 — possible platform breakage 🦄',
                 '❌ tests → ⛓️‍💥 abandoned [required to succeed or be skipped]',
                 '✓ js_tests → ⬜ skipped [required to succeed or be skipped]',
+                '> [!WARNING]',
+                '> Affected jobs: `tests`',
             },
+            '::error title=GitHub Actions abandoned some jobs::',
             id='failure-due-to-abandoned-allowed-to-be-skipped',
         ),
         pytest.param(
@@ -321,9 +325,11 @@ def test_smoke(
             0,
             {'failure=false', 'result=success', 'success=true'},
             {
-                'All of the required dependency jobs succeeded',
+                'jobs succeeded 🎉🎉🎉 — possible platform breakage 🦄',
                 '✓ flaky → ⛓️‍💥 abandoned [allowed to fail]',
+                '> Affected jobs: `flaky`',
             },
+            '::warning title=GitHub Actions abandoned some jobs::',
             id='success-despite-abandoned-allowed-to-fail',
         ),
         pytest.param(
@@ -342,9 +348,12 @@ def test_smoke(
             1,
             {'failure=true', 'result=failure', 'success=false'},
             {
-                'Some of the required to succeed jobs failed',
+                'jobs failed 😢😢😢 — possible workflow misconfiguration 🔧',
                 '❌ build_windows → 🕳️ null [required to succeed]',
+                '> Affected jobs: `build_windows`',
+                '🩺 Details for reporting this to alls-green',
             },
+            '::error title=Some jobs have a null result::',
             id='failure-due-to-null',
         ),
         pytest.param(
@@ -360,9 +369,12 @@ def test_smoke(
             1,
             {'failure=true', 'result=failure', 'success=false'},
             {
-                'Some of the required to succeed jobs failed',
+                'jobs failed 😢😢😢 — possible workflow misconfiguration 🔧',
                 '❌ build → 🕵️ missing [required to succeed]',
+                '> Affected jobs: `build`',
+                '🩺 Details for reporting this to alls-green',
             },
+            '::error title=Some jobs have no result::',
             id='failure-due-to-missing-result',
         ),
         pytest.param(
@@ -379,12 +391,14 @@ def test_smoke(
             1,
             {'failure=true', 'result=failure', 'success=false'},
             {
-                'Some of the required to succeed jobs failed',
+                'jobs failed 😢😢😢 — possible platform breakage 🦄',
                 (
                     '❌ future → ❓ "some-future-value" (unrecognized) '
                     '[allowed to fail]'
                 ),
+                '> Affected jobs: `future`',
             },
+            '::error title=Some jobs have an unrecognized result::',
             id='failure-due-to-unrecognized-allowed-to-fail',
         ),
     ),
@@ -396,6 +410,8 @@ def test_smoke_undocumented_results(
     expected_return_code: int,
     expected_outputs: set[str],
     expected_summary_entries: set[str],
+    expected_annotation_prefix: str,
+    capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
 ) -> None:
@@ -423,3 +439,5 @@ def test_smoke_undocumented_results(
 
     gh_output_txt = gh_output_path.read_text(encoding='utf-8')
     assert all(line in gh_output_txt for line in expected_outputs)
+
+    assert capsys.readouterr().out.startswith(expected_annotation_prefix)
